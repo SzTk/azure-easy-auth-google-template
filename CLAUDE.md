@@ -19,8 +19,8 @@ How to *apply* the pattern lives in `skills/azure-easy-auth-google/SKILL.md`, no
 
 - **Keep SKILL.md and the code in sync in the same commit.** If you rename/move a reference file, change a setting name, or change behavior, update the file table, steps, and pitfalls in SKILL.md.
 - **Bump `version` in `.claude-plugin/plugin.json`** on every change meant to reach other environments (installed copies only update when the version changes). Do not also put `version` in the marketplace entry.
-- **Update the "最終検証" line in SKILL.md** when you re-run the tests or re-verify on Azure, with the date and what was verified.
-- When a pitfall is found while applying the pattern elsewhere, add it to SKILL.md's 落とし穴 section (with the date it was confirmed).
+- **Update the "Last verified" line in SKILL.md** when you re-run the tests or re-verify on Azure, with the date and what was verified.
+- When a pitfall is found while applying the pattern elsewhere, add it to SKILL.md's Pitfalls section (with the date it was confirmed).
 
 ## Checks
 

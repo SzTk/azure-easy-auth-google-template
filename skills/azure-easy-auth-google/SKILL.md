@@ -1,85 +1,85 @@
 ---
 name: azure-easy-auth-google
-description: Azure Container Apps 上の Web アプリ（静的フロント＋nginx と FastAPI バックエンド）を、特定の Google アカウントだけが使えるようにする。Easy Auth、nginx のメール許可リスト、GSI のサイレントサインイン、バックエンドでの Google JWT 検証の4層を入れる。「Google ログインで自分だけ使えるようにしたい」「Container Apps に認証を付けたい」「バックエンド API を Google アカウントで保護したい」ときに使う。
+description: Restrict a web app on Azure Container Apps (static frontend + nginx, FastAPI backend) to a small allowlist of Google accounts, using four layers - Easy Auth, an nginx email allowlist, GSI silent sign-in, and Google JWT verification in the backend. Use when the user wants only specific Google accounts to access an app, wants to add auth to Container Apps, or wants to protect a backend API with Google accounts (e.g. 「Google ログインで自分だけ使えるようにしたい」「Container Apps に認証を付けたい」「バックエンド API を Google アカウントで保護したい」).
 ---
 
-# Azure Easy Auth + Google JWT（4層認証）
+# Azure Easy Auth + Google JWT (4-layer auth)
 
-参照実装は `${CLAUDE_PLUGIN_ROOT}` にある。コードは一から書かず、ここにあるファイルを新しいプロジェクトにコピーして合わせる。
+The reference implementation is at `${CLAUDE_PLUGIN_ROOT}`. Do not write the code from scratch; copy these files into the new project and adapt them.
 
-- 最終検証: 2026-11-26（`backend/tests` の 8件が通ることを確認。Azure への実デプロイは 2026-06-02 の初版時点のもの）
-- 主な依存: fastapi>=0.115、python-jose[cryptography]>=3.3、pydantic-settings>=2.0、Python>=3.11
+- Last verified: 2026-11-26 (`backend/tests` 8 passed. Real Azure deployment was verified at the initial version, 2026-06-02)
+- Main dependencies: fastapi>=0.115, python-jose[cryptography]>=3.3, pydantic-settings>=2.0, Python>=3.11
 
-## 使うかどうかの判断
+## When to use
 
-使う:
-- Azure Container Apps に置く。
-- 利用者は少数の決まった Google アカウント（自分や数人）。
-- フロント（nginx）とバックエンド（FastAPI）が別のコンテナ。
+Use it when:
+- The app runs on Azure Container Apps.
+- Users are a small, fixed set of Google accounts (you, or a few people).
+- Frontend (nginx) and backend (FastAPI) are separate containers.
 
-使わない（別の方法を考える）:
-- 不特定多数のユーザー登録やロール管理が必要 → 本格的な IdP（Entra External ID、Auth0 など）。
-- Microsoft アカウントでログインさせたい → Easy Auth のプロバイダーを `aad` にする。nginx とバックエンドの層の考え方は流用できるが、JWT 検証部分（Google JWKS 前提）は作り直しになる。
-- バックエンドを外部に公開しない（フロントからの内部通信だけ） → 第3・4層は省いて、Easy Auth と nginx だけでもよい。
+Do not use it (consider something else) when:
+- You need open sign-up or role management → a full IdP (Entra External ID, Auth0, …).
+- Users should sign in with Microsoft accounts → set the Easy Auth provider to `aad`. The nginx and backend layering still applies, but the JWT verification (built around Google JWKS) must be rewritten.
+- The backend is not exposed publicly (only the frontend calls it internally) → Easy Auth + nginx alone may be enough; layers 3 and 4 can be dropped.
 
-## 構成と、そうしている理由
+## Structure and why
 
 ```
 [Browser]
   ↓
-[1] Azure Easy Auth   未ログインなら Google ログインへ転送
+[1] Azure Easy Auth   redirects unauthenticated users to Google login
   ↓ X-MS-CLIENT-PRINCIPAL-NAME
-[2] nginx             メール許可リストにない人は 403
-  ↓ 静的ファイルを返す
-[3] Frontend (GSI)    Google ID トークンをサイレントに取得
+[2] nginx             emails not on the allowlist get 403
+  ↓ serves static files
+[3] Frontend (GSI)    obtains a Google ID token silently
   ↓ Authorization: Bearer <id_token>
-[4] Backend (FastAPI) Google JWKS で JWT を直接検証
+[4] Backend (FastAPI) verifies the JWT directly against Google JWKS
 ```
 
-- 1・2層はフロントを守り、3・4層はバックエンド API を守る。
-- **バックエンドは Azure を信用しない。** バックエンドの URL が直接叩かれても、`X-MS-*` ヘッダーは偽装できるため。Google の公開鍵（JWKS）で署名・aud・iss・`email_verified`・許可リストを自分で確かめる。
-- トークンは `Authorization: Bearer` を優先し、なければ Easy Auth が付ける `X-MS-TOKEN-GOOGLE-ID-TOKEN` を使う。
+- Layers 1–2 protect the frontend; layers 3–4 protect the backend API.
+- **The backend does not trust Azure.** If the backend URL is called directly, `X-MS-*` headers can be forged. It checks signature, aud, iss, `email_verified` and the allowlist itself using Google's public keys (JWKS).
+- The token is taken from `Authorization: Bearer` first, falling back to `X-MS-TOKEN-GOOGLE-ID-TOKEN` set by Easy Auth.
 
-## 適用手順
+## Steps
 
-参照するファイル（`${CLAUDE_PLUGIN_ROOT}` からの相対パス）:
+Reference files (relative to `${CLAUDE_PLUGIN_ROOT}`):
 
-| ファイル | 扱い |
+| File | How to use |
 |---|---|
-| `backend/app/core/auth.py` | そのままコピー。`require_authorized_user` 依存関数 |
-| `backend/app/core/config.py` | 既存の Settings があれば3項目だけ統合 |
-| `backend/app/main.py` | 使い方の例（コピー不要） |
-| `backend/tests/conftest.py`, `test_auth.py` | テストもコピーし、新プロジェクトで通ることを確かめる |
-| `frontend/gsi-auth.js` | コピーして `GOOGLE_CLIENT_ID` を書き換える |
-| `frontend/nginx.conf.template` | コピーして許可メールと API のプロキシを追加 |
-| `deploy/enable-auth.sh` | コピー（引数で全パラメータを渡す） |
+| `backend/app/core/auth.py` | Copy as-is. The `require_authorized_user` dependency |
+| `backend/app/core/config.py` | If the project already has Settings, merge just the three fields |
+| `backend/app/main.py` | Usage example (no need to copy) |
+| `backend/tests/conftest.py`, `test_auth.py` | Copy the tests too and make them pass in the new project |
+| `frontend/gsi-auth.js` | Copy and set `GOOGLE_CLIENT_ID` |
+| `frontend/nginx.conf.template` | Copy; add allowed emails and API proxy locations |
+| `deploy/enable-auth.sh` | Copy (all parameters are arguments) |
 
-1. 先に新プロジェクトの構成を確認する（`app/core/` の有無、既存の Settings、nginx の設定の置き場所、API のパス）。参照実装と違う場合は、コピー先とインポートのパスを合わせる。
-2. バックエンド: `auth.py` と設定を入れ、守りたいエンドポイントに `Depends(require_authorized_user)` を付ける。依存パッケージ（`httpx`、`python-jose[cryptography]`、`pydantic-settings`）を追加する。
-3. テストをコピーして通す。
-4. フロント: HTML に `<script src="https://accounts.google.com/gsi/client" async defer></script>` と `gsi-auth.js` を入れ、API を呼ぶ前に `await getIdToken()` で取ったトークンを `Authorization: Bearer` で付ける。401 が返ったら `_idToken = null; _tokenExpiry = 0;` でキャッシュを捨てて1回だけ再試行する。
-5. nginx: `map` ブロックに許可するメールを書き、API のパスごとに `location` のプロキシを有効にする。
-6. ユーザーに Google Cloud Console での作業を頼む: OAuth 2.0 クライアント ID（Web アプリ）を作り、承認済みリダイレクト URI に `https://<FRONTEND_FQDN>/.auth/login/google/callback` を追加する。Client ID と Secret を受け取る（Secret はリポジトリに書かない）。
-7. デプロイ後に `deploy/enable-auth.sh <SUBSCRIPTION_ID> <RESOURCE_GROUP> <APP_NAME> <CLIENT_ID> <CLIENT_SECRET>` を実行する。**Azure を変更する操作なので、実行前にユーザーに確認する。**
-8. バックエンドの本番環境変数に `AUTH_ENABLED=true`、`GOOGLE_CLIENT_ID`、`ALLOWED_EMAILS` を設定する。
+1. Inspect the target project first (whether `app/core/` exists, existing Settings, where the nginx config lives, API paths). Where it differs from the reference, adjust copy destinations and import paths.
+2. Backend: add `auth.py` and the settings; put `Depends(require_authorized_user)` on endpoints to protect. Add dependencies (`httpx`, `python-jose[cryptography]`, `pydantic-settings`).
+3. Copy the tests and make them pass.
+4. Frontend: add `<script src="https://accounts.google.com/gsi/client" async defer></script>` and `gsi-auth.js` to the HTML; before each API call, `await getIdToken()` and send it as `Authorization: Bearer`. On 401, clear the cache with `_idToken = null; _tokenExpiry = 0;` and retry once.
+5. nginx: list allowed emails in the `map` block and enable a proxy `location` per API path.
+6. Ask the user to do this in Google Cloud Console: create an OAuth 2.0 Client ID (Web application) and add `https://<FRONTEND_FQDN>/.auth/login/google/callback` as an authorized redirect URI. Get the Client ID and Secret (never commit the secret).
+7. After deploying, run `deploy/enable-auth.sh <SUBSCRIPTION_ID> <RESOURCE_GROUP> <APP_NAME> <CLIENT_ID> <CLIENT_SECRET>`. **This changes Azure resources — confirm with the user before running it.**
+8. Set the backend's production env vars: `AUTH_ENABLED=true`, `GOOGLE_CLIENT_ID`, `ALLOWED_EMAILS`.
 
-## 落とし穴
+## Pitfalls
 
-- **`ALLOWED_EMAILS` は JSON 配列で書く。** `ALLOWED_EMAILS='["a@example.com","b@example.com"]'`。カンマ区切り（`a@x.com,b@x.com`）は pydantic-settings が `SettingsError` で起動に失敗する（2026-11-26 に確認）。
-- **`GOOGLE_CLIENT_ID` は3か所で同じ値にする。** `gsi-auth.js`、バックエンドの環境変数、`enable-auth.sh` の引数。違うと aud の検証で 401 になる。
-- **許可リストは nginx の `map` とバックエンドの `ALLOWED_EMAILS` の2か所にある。** 片方だけ直すと、画面は開くのに API が 403、またはその逆になる。
-- **ローカルでは nginx が全部 403 を返す。** Easy Auth がなく `X-MS-CLIENT-PRINCIPAL-NAME` が付かないため。ローカルではバックエンドに `http://localhost:8000` で直接アクセスする。`AUTH_ENABLED` の既定値は `false` で、バックエンドの認証は無効になる。
-- **`nginx.conf.template` の冒頭コメントには `ALLOWED_EMAIL` 環境変数とあるが、実際の `map` はメールを直接書く形。** 置き換えに使われる環境変数は `${BACKEND_UPSTREAM}` だけ。
-- **独自ドメインを付けたら、Google 側のリダイレクト URI にも新しいドメインの `/.auth/login/google/callback` を追加する。** 足りないとログイン後に `redirect_uri_mismatch` になる。
-- **Easy Auth（`RedirectToLoginPage`）の動作を curl で確かめるときは、ブラウザらしいヘッダーを付ける。** 素の curl には 401 が返り、`Accept: text/html` と User-Agent を付けたときだけ 302 でログイン画面へ転送される。偽の `X-MS-CLIENT-PRINCIPAL-NAME` を付けても通らないことも確かめておく。
-- **README の `pip install -e ".[dev]"` は 2026-11-26 まで失敗していた。** hatchling がパッケージを判別できなかった。`pyproject.toml` に `[tool.hatch.build.targets.wheel] packages = ["app"]` を追加して直した。新プロジェクトで同じ構成にするなら同じ設定が要る。
+- **`ALLOWED_EMAILS` must be a JSON array.** `ALLOWED_EMAILS='["a@example.com","b@example.com"]'`. A comma-separated string (`a@x.com,b@x.com`) makes pydantic-settings fail at startup with `SettingsError` (confirmed 2026-11-26).
+- **`GOOGLE_CLIENT_ID` must be identical in three places**: `gsi-auth.js`, the backend env var, and the `enable-auth.sh` argument. A mismatch fails aud verification with 401.
+- **The allowlist lives in two places**: the nginx `map` and the backend `ALLOWED_EMAILS`. Updating only one gives "page loads but API returns 403" or the reverse.
+- **Locally, nginx returns 403 for everything**, because without Easy Auth there is no `X-MS-CLIENT-PRINCIPAL-NAME`. Call the backend directly at `http://localhost:8000`. `AUTH_ENABLED` defaults to `false`, which disables backend auth.
+- **The header comment of `nginx.conf.template` mentions an `ALLOWED_EMAIL` env var, but the `map` actually hard-codes emails.** The only substituted env var is `${BACKEND_UPSTREAM}`.
+- **After adding a custom domain, also add its `/.auth/login/google/callback` to the Google redirect URIs.** Otherwise login ends in `redirect_uri_mismatch`.
+- **When checking Easy Auth (`RedirectToLoginPage`) with curl, send browser-like headers.** Plain curl gets 401; only requests with `Accept: text/html` and a User-Agent get a 302 to the login page. Also confirm that a forged `X-MS-CLIENT-PRINCIPAL-NAME` does not get through.
+- **The README's `pip install -e ".[dev]"` failed until 2026-11-26**: hatchling could not determine the package. Fixed by adding `[tool.hatch.build.targets.wheel] packages = ["app"]` to `pyproject.toml`; a new project with the same layout needs the same setting.
 
-## 確認
+## Verify
 
-- バックエンドのテストが通る。
-- デプロイ後、ブラウザでアクセスすると Google ログインに転送される。許可したアカウントなら画面が出て API も呼べる。
-- 許可していないアカウントでは 403 になる（別アカウントで確かめる）。
+- Backend tests pass.
+- After deploying, the browser is redirected to Google login; an allowed account sees the page and can call the API.
+- A non-allowed account gets 403 (check with a different account).
 
-## 適用が終わったら
+## After applying
 
-参照実装や手順どおりに行かなかった点があれば、ユーザーに伝え、このテンプレートのリポジトリ（https://github.com/SzTk/azure-easy-auth-google-template）の SKILL.md の「落とし穴」かコードへの反映を提案する。反映するときは `.claude-plugin/plugin.json` の `version` を上げる。
+If anything did not work as the reference or these steps describe, tell the user and propose adding it to the Pitfalls section of this SKILL.md or to the code in this template's repository (https://github.com/SzTk/azure-easy-auth-google-template). When it is applied, bump `version` in `.claude-plugin/plugin.json`.
